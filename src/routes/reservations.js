@@ -1,87 +1,85 @@
-const express = require('express');
+const express    = require('express');
 const { body, validationResult } = require('express-validator');
-const { v4: uuidv4 } = require('uuid');
-const router  = express.Router();
-
-// In-memory store (replace with DB in production)
-const reservations = [];
+const Reservation = require('../models/Reservation');
+const router     = express.Router();
 
 const validateReservation = [
   body('name').trim().notEmpty().withMessage('Name is required'),
-  body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
-  body('date').isDate().withMessage('Valid date required (YYYY-MM-DD)'),
-  body('time').matches(/^\d{2}:\d{2}$/).withMessage('Valid time required (HH:MM)'),
-  body('guests')
-    .isInt({ min: 1, max: 20 })
-    .withMessage('Guests must be between 1 and 20'),
+  body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
+  body('date').isDate().withMessage('Valid date required'),
+  body('time').matches(/^\d{2}:\d{2}$/).withMessage('Valid time required'),
+  body('guests').isInt({ min: 1, max: 20 }).withMessage('Guests must be 1–20'),
   body('phone').optional().trim(),
   body('notes').optional().trim().isLength({ max: 500 }),
 ];
 
-/**
- * POST /api/reservations
- */
-router.post('/', validateReservation, (req, res) => {
+// POST /api/reservations
+router.post('/', validateReservation, async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(422).json({ errors: errors.array() });
   }
 
-  const { name, email, phone, date, time, guests, notes } = req.body;
+  try {
+    const { name, email, phone, date, time, guests, notes } = req.body;
 
-  const reservation = {
-    id:        uuidv4(),
-    name,
-    email,
-    phone:     phone || null,
-    date,
-    time,
-    guests:    parseInt(guests, 10),
-    notes:     notes || null,
-    status:    'confirmed',
-    createdAt: new Date().toISOString(),
-  };
+    const reservation = await Reservation.create({
+      name, email,
+      phone:  phone  || null,
+      notes:  notes  || null,
+      date, time,
+      guests: parseInt(guests),
+    });
 
-  reservations.push(reservation);
+    console.log(`New reservation: ${name} — ${date} ${time} (${guests} guests)`);
+    res.status(201).json({ message: 'Reservation confirmed', reservation });
 
-  console.log(`📅 New reservation: ${name} — ${date} ${time} (${guests} guests)`);
-
-  res.status(201).json({
-    message: 'Reservation confirmed',
-    reservation,
-  });
+  } catch (err) {
+    console.error('DB error:', err.message);
+    res.status(500).json({ error: 'Failed to save reservation' });
+  }
 });
 
-/**
- * GET /api/reservations
- * Admin endpoint — list all reservations
- */
-router.get('/', (req, res) => {
-  const { date } = req.query;
-  const filtered = date
-    ? reservations.filter(r => r.date === date)
-    : reservations;
-  res.json(filtered);
+// GET /api/reservations
+router.get('/', async (req, res) => {
+  try {
+    const { date } = req.query;
+    const filter = date ? { date } : {};
+    const reservations = await Reservation.find(filter).sort({ date: 1, time: 1 });
+    res.json(reservations);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch reservations' });
+  }
 });
 
-/**
- * GET /api/reservations/:id
- */
-router.get('/:id', (req, res) => {
-  const r = reservations.find(r => r.id === req.params.id);
-  if (!r) return res.status(404).json({ error: 'Reservation not found' });
-  res.json(r);
+// GET /api/reservations/:id
+router.get('/:id', async (req, res) => {
+  try {
+    const reservation = await Reservation.findById(req.params.id);
+    if (!reservation) {
+      return res.status(404).json({ error: 'Reservation not found' });
+    }
+    res.json(reservation);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch reservation' });
+  }
 });
 
-/**
- * DELETE /api/reservations/:id
- * Cancel a reservation
- */
-router.delete('/:id', (req, res) => {
-  const idx = reservations.findIndex(r => r.id === req.params.id);
-  if (idx === -1) return res.status(404).json({ error: 'Reservation not found' });
-  reservations[idx].status = 'cancelled';
-  res.json({ message: 'Reservation cancelled', reservation: reservations[idx] });
+// DELETE /api/reservations/:id — cancel
+router.delete('/:id', async (req, res) => {
+  try {
+    const reservation = await Reservation.findByIdAndUpdate(
+      req.params.id,
+      { status: 'cancelled' },
+      { new: true }
+    );
+    if (!reservation) {
+      return res.status(404).json({ error: 'Reservation not found' });
+    }
+    res.json({ message: 'Reservation cancelled', reservation });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to cancel reservation' });
+  }
 });
 
 module.exports = router;
